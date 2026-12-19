@@ -1,18 +1,29 @@
 //! The notification-area icon: live readings in the menu, and a quit that hands
 //! the buttons back on the way out.
 
+use std::cell::RefCell;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use anyhow::{anyhow, Result};
 use tray_icon::menu::{Menu, MenuEvent, MenuItem, PredefinedMenuItem};
-use tray_icon::{Icon, TrayIconBuilder};
+use tray_icon::{Icon, TrayIcon, TrayIconBuilder};
 
 use crate::ec::Machine;
 use crate::{glyph, handler, readings, win};
 
 /// How often the readings are taken.
 const INTERVAL: Duration = Duration::from_secs(1);
+
+/// How often the menu and the tooltip pick up what the poller published. Under
+/// the polling interval so a new reading shows without waiting a whole extra
+/// second.
+const REFRESH: Duration = Duration::from_millis(250);
+
+/// Room at the end of every line. A popup menu takes its width once, when it
+/// opens, and a line that grows while it is open would be cut; a reading moves
+/// by a character or two, which this covers.
+const SLACK: &str = "\u{2002}\u{2002}";
 
 /// Runs until the user picks Выход.
 ///
@@ -22,6 +33,11 @@ const INTERVAL: Duration = Duration::from_secs(1);
 /// apartment, and a WMI connection made afterwards appears to open while every
 /// query returns nothing. So this thread does nothing but pump messages and copy
 /// strings.
+///
+/// The copying is done by a thread timer rather than by the loop below. An open
+/// menu runs its own modal message loop inside `TrackPopupMenu`, and this loop
+/// stands still until the menu closes; the modal loop does dispatch timers,
+/// though, so the readings in an open menu keep moving.
 pub fn run() -> Result<()> {
     std::thread::spawn(|| {
         if let Err(e) = handler::listen() {
@@ -46,44 +62,33 @@ pub fn run() -> Result<()> {
     menu.append(&PredefinedMenuItem::separator())?;
     menu.append(&quit)?;
 
-    let mut light = win::taskbar_is_light();
+    let light = win::taskbar_is_light();
     let tray = TrayIconBuilder::new()
         .with_menu(Box::new(menu))
         .with_icon(icon(light)?)
         .with_tooltip("msi-hotkeys")
         .build()?;
 
-    let mut shown = Published::default();
+    VIEW.with(|view| {
+        *view.borrow_mut() = Some(View {
+            lines,
+            tray,
+            published,
+            shown: Published::default(),
+            light,
+        });
+    });
+    refresh();
+    let timer = win::start_timer(REFRESH, refresh);
 
     loop {
         win::pump_messages();
 
-        // Copying strings, so this can run often; the cost is on the polling
-        // thread, which sets its own pace. A poisoned lock would mean the poller
-        // died mid-write: keep showing the last good readings rather than taking
-        // the tray down with it.
-        let latest = match published.lock() {
-            Ok(published) => published.clone(),
-            Err(_) => shown.clone(),
-        };
-        if latest != shown {
-            for (item, text) in lines.iter().zip(&latest.lines) {
-                item.set_text(text);
-            }
-            let _ = tray.set_tooltip(Some(format!("msi-hotkeys — {}", latest.tooltip)));
-            shown = latest;
-
-            // Checked at the readings' pace, so a theme switch shows within a
-            // second without a timer of its own.
-            let now = win::taskbar_is_light();
-            if now != light {
-                light = now;
-                let _ = tray.set_icon(Some(icon(light)?));
-            }
-        }
-
         while let Ok(event) = MenuEvent::receiver().try_recv() {
             if event.id == *quit.id() {
+                win::stop_timer(timer);
+                // Dropping the tray icon here, on its own thread, removes it.
+                VIEW.with(|view| view.borrow_mut().take());
                 handler::release_buttons();
                 return Ok(());
             }
@@ -91,6 +96,64 @@ pub fn run() -> Result<()> {
 
         std::thread::sleep(Duration::from_millis(50));
     }
+}
+
+/// Everything the timer needs. A timer callback takes no context, so it lives
+/// with the thread that owns the tray — the only thread that touches it.
+struct View {
+    lines: Vec<MenuItem>,
+    tray: TrayIcon,
+    published: Arc<Mutex<Published>>,
+    shown: Published,
+    light: bool,
+}
+
+thread_local! {
+    static VIEW: RefCell<Option<View>> = const { RefCell::new(None) };
+}
+
+/// Copies the latest readings into the menu and the tooltip, if they changed.
+fn refresh() {
+    VIEW.with(|view| {
+        // Busy means a call from inside one already running; the next tick
+        // will do.
+        let Ok(mut view) = view.try_borrow_mut() else {
+            return;
+        };
+        let Some(view) = view.as_mut() else {
+            return;
+        };
+
+        // A poisoned lock would mean the poller died mid-write: keep showing
+        // the last good readings rather than taking the tray down with it.
+        let latest = match view.published.lock() {
+            Ok(published) => published.clone(),
+            Err(_) => return,
+        };
+        if latest == view.shown {
+            return;
+        }
+
+        for (item, text) in view.lines.iter().zip(&latest.lines) {
+            item.set_text(format!("{text}{SLACK}"));
+        }
+        // The menu, if it is open, does not repaint on its own.
+        win::redraw_open_menus();
+        let _ = view
+            .tray
+            .set_tooltip(Some(format!("msi-hotkeys — {}", latest.tooltip)));
+        view.shown = latest;
+
+        // Checked at the readings' pace, so a theme switch shows within a
+        // second without a timer of its own.
+        let light = win::taskbar_is_light();
+        if light != view.light {
+            if let Ok(icon) = icon(light) {
+                let _ = view.tray.set_icon(Some(icon));
+                view.light = light;
+            }
+        }
+    });
 }
 
 /// What the polling thread hands to the tray: the menu lines and the tooltip,

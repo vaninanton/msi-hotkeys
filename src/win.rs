@@ -114,6 +114,67 @@ pub fn pump_messages() {
     }
 }
 
+/// A timer on this thread, calling `tick` every `every`. Thread timers carry a
+/// callback rather than a window, and `DispatchMessage` runs it from any message
+/// loop on the thread — `pump_messages`, or the modal one of an open menu.
+///
+/// One timer per thread: the callback is kept in a thread-local, since the
+/// Windows callback has nowhere to carry it.
+pub fn start_timer(every: std::time::Duration, tick: fn()) -> usize {
+    use windows::Win32::Foundation::HWND;
+    use windows::Win32::UI::WindowsAndMessaging::SetTimer;
+
+    unsafe extern "system" fn on_timer(_: HWND, _: u32, _: usize, _: u32) {
+        if let Some(tick) = TICK.get() {
+            tick();
+        }
+    }
+
+    TICK.set(Some(tick));
+    let millis = u32::try_from(every.as_millis()).unwrap_or(u32::MAX);
+    unsafe { SetTimer(None, 0, millis, Some(on_timer)) }
+}
+
+pub fn stop_timer(id: usize) {
+    use windows::Win32::UI::WindowsAndMessaging::KillTimer;
+
+    TICK.set(None);
+    unsafe {
+        let _ = KillTimer(None, id);
+    }
+}
+
+thread_local! {
+    static TICK: std::cell::Cell<Option<fn()>> = const { std::cell::Cell::new(None) };
+}
+
+/// Repaints any popup menu this thread has open. A menu draws its items when it
+/// opens and on hover, so text changed underneath it stays stale until this.
+pub fn redraw_open_menus() {
+    use windows::core::BOOL;
+    use windows::Win32::Foundation::{HWND, LPARAM};
+    use windows::Win32::Graphics::Gdi::InvalidateRect;
+    use windows::Win32::System::Threading::GetCurrentThreadId;
+    use windows::Win32::UI::WindowsAndMessaging::{EnumThreadWindows, GetClassNameW};
+
+    unsafe extern "system" fn each(window: HWND, _: LPARAM) -> BOOL {
+        let mut class = [0u16; 16];
+        let length = unsafe { GetClassNameW(window, &mut class) };
+        // "#32768" is the system class of a popup menu's window.
+        let length = usize::try_from(length).unwrap_or(0);
+        if String::from_utf16_lossy(&class[..length]) == "#32768" {
+            unsafe {
+                let _ = InvalidateRect(Some(window), None, false);
+            }
+        }
+        BOOL(1)
+    }
+
+    unsafe {
+        let _ = EnumThreadWindows(GetCurrentThreadId(), Some(each), LPARAM(0));
+    }
+}
+
 /// Whether the taskbar uses the light theme, as Windows 10 1903 and later allow.
 /// Older systems have no such value and a dark taskbar, which is the default.
 pub fn taskbar_is_light() -> bool {
