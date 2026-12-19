@@ -2,6 +2,7 @@
 
 use std::collections::HashMap;
 use std::fs::{create_dir_all, read_to_string, write};
+use std::os::windows::process::CommandExt as _;
 use std::process::Command;
 
 use anyhow::{Context, Result};
@@ -79,11 +80,22 @@ pub fn write_template() -> Result<()> {
 
 /// Starts a mapped command without waiting for it.
 pub fn run(command: &str) -> Result<()> {
-    Command::new("cmd")
-        .args(["/C", command])
+    shell(command)
         .spawn()
         .with_context(|| format!("could not start: {command}"))?;
     Ok(())
+}
+
+/// `cmd /S /C "<command>"`, with the command handed over untouched.
+///
+/// `Command::arg` would quote it by the C runtime's rules, turning every `"`
+/// into `\"` — which `cmd` does not understand, so any line with a quoted path
+/// in it failed to start. With `/S`, `cmd` strips exactly the outer pair of
+/// quotes added here and reads the rest as it would at a prompt.
+fn shell(command: &str) -> Command {
+    let mut cmd = Command::new("cmd");
+    cmd.args(["/S", "/C"]).raw_arg(format!("\"{command}\""));
+    cmd
 }
 
 #[cfg(test)]
@@ -114,6 +126,20 @@ mod tests {
         );
         assert_eq!(actions.len(), 1);
         assert!(actions.contains_key(&0x22_0004));
+    }
+
+    #[test]
+    fn commands_reach_cmd_as_written() {
+        let say = |command: &str| {
+            let output = shell(command).output().expect("cmd should start");
+            String::from_utf8_lossy(&output.stdout).trim().to_string()
+        };
+        assert_eq!(say("echo plain"), "plain");
+        // A quoted program path, with and without a quoted argument after it:
+        // the two shapes cmd's own quote rules treat differently.
+        assert_eq!(say(r#""%ComSpec%" /c echo quoted"#), "quoted");
+        assert_eq!(say(r#""%ComSpec%" /c echo "a b""#), r#""a b""#);
+        assert_eq!(say("echo one& echo two"), "one\r\ntwo");
     }
 
     #[test]

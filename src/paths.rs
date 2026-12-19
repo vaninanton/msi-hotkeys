@@ -1,4 +1,4 @@
-//! Where the program keeps its two files.
+//! Where the program keeps its files.
 
 use std::path::PathBuf;
 
@@ -12,6 +12,14 @@ pub fn dir() -> PathBuf {
 
 pub fn actions() -> PathBuf {
     dir().join("actions.txt")
+}
+
+pub fn cooling() -> PathBuf {
+    dir().join("cooling.txt")
+}
+
+pub fn economy() -> PathBuf {
+    dir().join("economy.txt")
 }
 
 pub fn log() -> PathBuf {

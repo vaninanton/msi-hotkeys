@@ -24,8 +24,11 @@
 
 mod actions;
 mod buttons;
+mod camera;
 mod console;
+mod cooling;
 mod ec;
+mod economy;
 mod glyph;
 mod handler;
 mod journal;
@@ -52,6 +55,8 @@ msi-hotkeys — handler for the MSI hardware buttons (board MS-1796)
 Needs administrator rights: the ACPI-WMI classes refuse reads without them.
 ";
 
+const FLAGS: [&str; 4] = ["--console", "--status", "--force", "--help"];
+
 enum Mode {
     Tray,
     Console,
@@ -61,6 +66,7 @@ enum Mode {
 fn main() -> Result<()> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let given = |name: &str| args.iter().any(|arg| arg == name);
+    let unknown = args.iter().find(|arg| !FLAGS.contains(&arg.as_str()));
 
     let mode = if given("--status") {
         Mode::Status
@@ -72,8 +78,15 @@ fn main() -> Result<()> {
 
     // Everything that prints wants the terminal it was started from; tray mode
     // wants no console at all, which is what the crate attribute arranges.
-    if !matches!(mode, Mode::Tray) || given("--help") {
+    if !matches!(mode, Mode::Tray) || given("--help") || unknown.is_some() {
         win::attach_parent_console();
+    }
+
+    // A mistyped flag must not fall through to the default mode: `--staus`
+    // would otherwise take the buttons and sit in the tray.
+    if let Some(unknown) = unknown {
+        eprint!("unknown argument: {unknown}\n\n{USAGE}");
+        bail!("unknown argument: {unknown}");
     }
 
     if given("--help") {

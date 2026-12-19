@@ -8,7 +8,7 @@ use anyhow::Result;
 
 use crate::ec::{map, Machine};
 use crate::model::Identity;
-use crate::{journal, readings, win};
+use crate::{economy, journal, readings, win};
 
 const INTERVAL: Duration = Duration::from_secs(1);
 
@@ -51,20 +51,26 @@ pub fn status(machine: &Machine, identity: &Identity) -> Result<()> {
             }
         );
 
-        // The raw fan-related bytes, for the record: the tachometer the menu
-        // shows, and the ones it deliberately leaves out because their meaning
-        // on this firmware is not established.
+        // The fan as the menu shows it, then the raw bytes behind it and around
+        // it, for the record.
         let raw = |byte: &crate::ec::Byte| {
             ec.byte(byte)
                 .map_or_else(|| "—".to_string(), |value| format!("0x{value:02X}"))
         };
         println!(
-            "  fan: tach {}, running bit {}, 0x71 {} / 0x70 {} / 0x89 {}, auto bit {}, fan mode {}, shift mode {}",
+            "  fan: {}, period {}, running bit {}, 0x71 {} / 0x70 {} / 0x89 {}, auto bit {}, fan mode {}, shift mode {}",
             match readings::Fan::read(&ec) {
-                readings::Fan::Turning(tach) => tach.to_string(),
+                readings::Fan::Turning {
+                    rpm, boost: true, ..
+                } => format!("{rpm} rpm (Cooler Boost)"),
+                readings::Fan::Turning {
+                    rpm, boost: false, ..
+                } => format!("{rpm} rpm"),
                 readings::Fan::Stopped => "stopped".to_string(),
                 readings::Fan::Unknown => "—".to_string(),
             },
+            ec.fan_period()
+                .map_or_else(|| "—".to_string(), |period| period.to_string()),
             ec.bit(&map::FAN_AUTOMATIC, map::FAN_RUNNING_BIT)
                 .map_or_else(|| "—".to_string(), |set| u8::from(set).to_string()),
             raw(&map::CURVE_OUTPUT),
@@ -74,6 +80,19 @@ pub fn status(machine: &Machine, identity: &Identity) -> Result<()> {
                 .map_or_else(|| "—".to_string(), |set| u8::from(set).to_string()),
             raw(&map::FAN_MODE),
             raw(&map::SHIFT_MODE),
+        );
+
+        println!(
+            "  shift mode: {}",
+            economy::describe(ec.byte(&map::SHIFT_MODE))
+        );
+        println!(
+            "  adapter input: {}",
+            readings::adapter_report(&ec, machine.power().as_ref())
+        );
+        println!(
+            "  second fan (MSI_AP[5]:[4]): {}",
+            readings::second_fan_report(&ec)
         );
 
         println!();

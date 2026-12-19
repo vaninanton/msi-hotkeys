@@ -148,6 +148,81 @@ thread_local! {
     static TICK: std::cell::Cell<Option<fn()>> = const { std::cell::Cell::new(None) };
 }
 
+/// Arranges for `callback` to run when Windows ends the session — shutdown,
+/// restart or sign-out — reporting whether that could be set up.
+///
+/// The notice comes as `WM_ENDSESSION` to top-level windows only, and the tray
+/// icon's own window belongs to its crate, so a hidden window is made here for
+/// the purpose. It lives on the calling thread, which must keep pumping
+/// messages, and is never destroyed: it is wanted for as long as the process
+/// runs. Windows allows a few seconds for the callback before it ends the
+/// process regardless.
+pub fn on_session_end(callback: fn()) -> bool {
+    use windows::core::w;
+    use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
+    use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+    use windows::Win32::UI::WindowsAndMessaging::{
+        CreateWindowExW, DefWindowProcW, RegisterClassW, WINDOW_EX_STYLE, WM_ENDSESSION,
+        WM_QUERYENDSESSION, WNDCLASSW, WS_OVERLAPPED,
+    };
+
+    unsafe extern "system" fn procedure(
+        window: HWND,
+        message: u32,
+        wparam: WPARAM,
+        lparam: LPARAM,
+    ) -> LRESULT {
+        match message {
+            // No objection to the session ending.
+            WM_QUERYENDSESSION => LRESULT(1),
+            WM_ENDSESSION => {
+                // Zero means the shutdown was called off after the query.
+                if wparam.0 != 0 {
+                    if let Some(callback) = SESSION_END.get() {
+                        callback();
+                    }
+                }
+                LRESULT(0)
+            }
+            _ => unsafe { DefWindowProcW(window, message, wparam, lparam) },
+        }
+    }
+
+    let _ = SESSION_END.set(callback);
+
+    unsafe {
+        let Ok(module) = GetModuleHandleW(None) else {
+            return false;
+        };
+        let class = WNDCLASSW {
+            lpfnWndProc: Some(procedure),
+            hInstance: module.into(),
+            lpszClassName: w!("msi-hotkeys-session"),
+            ..Default::default()
+        };
+        if RegisterClassW(&raw const class) == 0 {
+            return false;
+        }
+        CreateWindowExW(
+            WINDOW_EX_STYLE(0),
+            w!("msi-hotkeys-session"),
+            w!("msi-hotkeys"),
+            WS_OVERLAPPED,
+            0,
+            0,
+            0,
+            0,
+            None,
+            None,
+            Some(module.into()),
+            None,
+        )
+        .is_ok()
+    }
+}
+
+static SESSION_END: std::sync::OnceLock<fn()> = std::sync::OnceLock::new();
+
 /// Repaints any popup menu this thread has open. A menu draws its items when it
 /// opens and on hover, so text changed underneath it stays stale until this.
 pub fn redraw_open_menus() {
