@@ -9,7 +9,7 @@ use tray_icon::menu::{Menu, MenuEvent, MenuItem, PredefinedMenuItem};
 use tray_icon::{Icon, TrayIconBuilder};
 
 use crate::ec::Machine;
-use crate::{handler, readings, win};
+use crate::{glyph, handler, readings, win};
 
 /// How often the readings are taken.
 const INTERVAL: Duration = Duration::from_secs(1);
@@ -46,9 +46,10 @@ pub fn run() -> Result<()> {
     menu.append(&PredefinedMenuItem::separator())?;
     menu.append(&quit)?;
 
+    let mut light = win::taskbar_is_light();
     let tray = TrayIconBuilder::new()
         .with_menu(Box::new(menu))
-        .with_icon(icon()?)
+        .with_icon(icon(light)?)
         .with_tooltip("msi-hotkeys")
         .build()?;
 
@@ -71,6 +72,14 @@ pub fn run() -> Result<()> {
             }
             let _ = tray.set_tooltip(Some(format!("msi-hotkeys — {}", latest.tooltip)));
             shown = latest;
+
+            // Checked at the readings' pace, so a theme switch shows within a
+            // second without a timer of its own.
+            let now = win::taskbar_is_light();
+            if now != light {
+                light = now;
+                let _ = tray.set_icon(Some(icon(light)?));
+            }
         }
 
         while let Ok(event) = MenuEvent::receiver().try_recv() {
@@ -133,30 +142,15 @@ fn spawn_poller() -> Arc<Mutex<Published>> {
     published
 }
 
-/// The icon, drawn rather than shipped: a disc with a dark hub, which reads at
-/// 16 pixels and needs no asset file next to the binary.
-fn icon() -> Result<Icon> {
+/// The icon, drawn rather than shipped: the fan glyph in the colour the
+/// system's own tray icons use — white on a dark taskbar, black on a light one.
+fn icon(light_taskbar: bool) -> Result<Icon> {
     const SIZE: u32 = 32;
-    const RIM: [u8; 4] = [86, 184, 214, 255];
-    const HUB: [u8; 4] = [24, 28, 34, 255];
-    const CLEAR: [u8; 4] = [0, 0, 0, 0];
-
-    let centre = f64::from(SIZE - 1) / 2.0;
-    let mut rgba = Vec::with_capacity((SIZE * SIZE * 4) as usize);
-
-    for y in 0..SIZE {
-        for x in 0..SIZE {
-            let radius = (f64::from(x) - centre).hypot(f64::from(y) - centre);
-            let pixel = if radius > centre {
-                CLEAR
-            } else if radius < centre * 0.3 {
-                HUB
-            } else {
-                RIM
-            };
-            rgba.extend_from_slice(&pixel);
-        }
-    }
-
-    Icon::from_rgba(rgba, SIZE, SIZE).map_err(|e| anyhow!("could not build the icon: {e}"))
+    let colour = if light_taskbar {
+        [0, 0, 0]
+    } else {
+        [255, 255, 255]
+    };
+    Icon::from_rgba(glyph::rgba(SIZE, colour), SIZE, SIZE)
+        .map_err(|e| anyhow!("could not build the icon: {e}"))
 }

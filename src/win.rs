@@ -114,6 +114,28 @@ pub fn pump_messages() {
     }
 }
 
+/// Whether the taskbar uses the light theme, as Windows 10 1903 and later allow.
+/// Older systems have no such value and a dark taskbar, which is the default.
+pub fn taskbar_is_light() -> bool {
+    use windows::core::w;
+    use windows::Win32::System::Registry::{RegGetValueW, HKEY_CURRENT_USER, RRF_RT_REG_DWORD};
+
+    let mut value: u32 = 0;
+    let mut size = std::mem::size_of::<u32>() as u32;
+    let status = unsafe {
+        RegGetValueW(
+            HKEY_CURRENT_USER,
+            w!("Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize"),
+            w!("SystemUsesLightTheme"),
+            RRF_RT_REG_DWORD,
+            None,
+            Some((&raw mut value).cast()),
+            Some(&raw mut size),
+        )
+    };
+    status.is_ok() && value != 0
+}
+
 /// Shows a toast. An unpackaged Win32 program has no `AppUserModelID` of its own
 /// and a toast sent without one is silently dropped, so PowerShell's registered
 /// id is borrowed — the usual way around that.

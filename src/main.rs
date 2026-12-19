@@ -26,6 +26,7 @@ mod actions;
 mod buttons;
 mod console;
 mod ec;
+mod glyph;
 mod handler;
 mod journal;
 mod model;

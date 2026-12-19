@@ -59,9 +59,14 @@ pub fn status(machine: &Machine, identity: &Identity) -> Result<()> {
                 .map_or_else(|| "—".to_string(), |value| format!("0x{value:02X}"))
         };
         println!(
-            "  fan: tach {}, 0x71 {} / 0x70 {} / 0x89 {}, auto bit {}, fan mode {}, shift mode {}",
-            ec.fan_tach()
-                .map_or_else(|| "—".to_string(), |tach| tach.to_string()),
+            "  fan: tach {}, running bit {}, 0x71 {} / 0x70 {} / 0x89 {}, auto bit {}, fan mode {}, shift mode {}",
+            match readings::Fan::read(&ec) {
+                readings::Fan::Turning(tach) => tach.to_string(),
+                readings::Fan::Stopped => "stopped".to_string(),
+                readings::Fan::Unknown => "—".to_string(),
+            },
+            ec.bit(&map::FAN_AUTOMATIC, map::FAN_RUNNING_BIT)
+                .map_or_else(|| "—".to_string(), |set| u8::from(set).to_string()),
             raw(&map::CURVE_OUTPUT),
             raw(&map::FAN_BYTE_70),
             raw(&map::GPU_FAN_BYTE_89),

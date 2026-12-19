@@ -76,15 +76,44 @@ fn machine_lines(ec: &Ec) -> [String; 6] {
 /// tachometer climbed, and no other byte in any window moving at all. So the
 /// boost state is not readable here, and the line says only what is.
 fn fan_line(ec: &Ec) -> String {
-    if let Some(tach) = ec.fan_tach() {
-        return format!("Вентилятор: {tach}");
+    match Fan::read(ec) {
+        Fan::Turning(tach) => format!("Вентилятор: {tach}"),
+        Fan::Stopped => "Вентилятор: остановлен".to_string(),
+        Fan::Unknown => dash("Вентилятор"),
     }
-    // The controller stops the fan outright below the curve's first point. A
-    // tachometer at zero with the running bit clear is that, and worth saying;
-    // a zero with the bit still set is a mid-update sample, and a dash.
-    match ec.bit(&map::FAN_AUTOMATIC, map::FAN_RUNNING_BIT) {
-        Some(false) => "Вентилятор: остановлен".to_string(),
-        _ => dash("Вентилятор"),
+}
+
+/// What the fan is doing, as far as the controller says. One decision, shared by
+/// the menu, the tooltip and the status screen, so they cannot disagree.
+///
+/// The tachometer is the one live fan signal in the windows: ~75 at idle, ~135
+/// under Cooler Boost, ramping between over some twenty seconds. There is no
+/// boost flag to go with it: a continuous recording of all 107 bytes across a
+/// Cooler Boost press showed this byte moving and nothing else.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Fan {
+    /// The tachometer, raw.
+    Turning(i64),
+    /// Tachometer at zero and the running bit clear: the controller stops the
+    /// fan outright below the curve's first point.
+    Stopped,
+    /// Nothing that can be shown: the tachometer did not read, or read zero
+    /// with the running bit still set — a mid-update sample.
+    Unknown,
+}
+
+impl Fan {
+    pub fn read(ec: &Ec) -> Self {
+        // A missing tachometer and a zero are kept apart: only a zero may be
+        // called stopped.
+        match ec.byte(&map::FAN_TACH) {
+            Some(0) => match ec.bit(&map::FAN_AUTOMATIC, map::FAN_RUNNING_BIT) {
+                Some(false) => Self::Stopped,
+                _ => Self::Unknown,
+            },
+            Some(tach) => Self::Turning(tach),
+            None => Self::Unknown,
+        }
     }
 }
 
@@ -218,9 +247,10 @@ pub fn summary(ec: &Ec, power: Option<&Power>) -> String {
 
     // Raw, as the menu shows it: the unit is unknown and there is no boost state
     // to read, so a threshold here would be an interpretation.
-    facts.push(match ec.fan_tach() {
-        Some(tach) => format!("fan {tach}"),
-        None => "fan —".to_string(),
+    facts.push(match Fan::read(ec) {
+        Fan::Turning(tach) => format!("fan {tach}"),
+        Fan::Stopped => "fan stopped".to_string(),
+        Fan::Unknown => "fan —".to_string(),
     });
 
     if let Some(power) = power {
@@ -387,6 +417,13 @@ mod tests {
             ("MSI_CPU", Some(vec![0x05, 45])),
         ]);
         assert_eq!(fan_line(&ec), "Вентилятор: остановлен");
+        assert_eq!(summary(&ec, None), "CPU ~45C  fan stopped");
+
+        // A tachometer that never read is not a stopped fan, whatever the
+        // running bit says.
+        let ec = Ec::from_windows(vec![("MSI_AP", None), ("MSI_CPU", Some(vec![0x05, 45]))]);
+        assert_eq!(fan_line(&ec), "Вентилятор: —");
+        assert_eq!(summary(&ec, None), "CPU ~45C  fan —");
     }
 
     #[test]

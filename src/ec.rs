@@ -395,18 +395,6 @@ impl Ec {
         self.byte(&map::HANDOVER).map(|value| value == 1)
     }
 
-    /// The measured fan speed, the one live fan signal in the windows: ~75 at
-    /// idle, ~135 under Cooler Boost, ramping between over some twenty seconds.
-    /// A zero is not a stopped fan but the register read mid-update: zeros
-    /// arrive as single samples between steady non-zero ones.
-    ///
-    /// There is no boost flag to go with it. A continuous recording of all 107
-    /// bytes across a Cooler Boost press showed this byte moving and nothing
-    /// else, so the state cannot be read — only the fan's response to it.
-    pub fn fan_tach(&self) -> Option<i64> {
-        self.byte(&map::FAN_TACH).filter(|value| *value != 0)
-    }
-
     /// Temperature points paired with the fan value the controller holds for
     /// each.
     pub fn curve(&self, class: &str) -> Vec<(i64, i64)> {
@@ -509,7 +497,7 @@ mod tests {
         assert_eq!(ec.software_has_buttons(), Some(true));
         assert_eq!(ec.byte(&map::CPU_TEMPERATURE), Some(49));
         assert_eq!(ec.byte(&map::GPU_TEMPERATURE), Some(0));
-        assert_eq!(ec.fan_tach(), Some(137));
+        assert_eq!(ec.byte(&map::FAN_TACH), Some(137));
     }
 
     #[test]
@@ -520,12 +508,6 @@ mod tests {
         assert_eq!(ec.byte(&map::battery::CURRENT), Some(-2220));
         assert_eq!(ec.byte(&map::battery::VOLTAGE), Some(10604));
         assert_eq!(ec.byte(&map::battery::TEMPERATURE), Some(3062));
-    }
-
-    #[test]
-    fn a_zero_fan_reading_is_treated_as_no_reading() {
-        let ec = Ec::from_windows(vec![("MSI_AP", Some(vec![0, 20, 0, 0, 0, 0, 44, 0]))]);
-        assert_eq!(ec.fan_tach(), None);
     }
 
     #[test]
